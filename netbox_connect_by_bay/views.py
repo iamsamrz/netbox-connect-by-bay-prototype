@@ -18,16 +18,20 @@ class SelectionChanged(Exception):
     pass
 
 
+def lock_bay(user, enclosure, bay, occupant_id):
+    current = (
+        DeviceBay.objects.restrict(user, "view")
+        .select_for_update(of=("self",))
+        .filter(pk=bay.pk, device=enclosure, enabled=True)
+        .first()
+    )
+    if current is None or current.installed_device_id != occupant_id:
+        raise SelectionChanged
+
+
 def save_cable(user, enclosure, bay, occupant_id, source_device, data):
     with transaction.atomic():
-        current = (
-            DeviceBay.objects.restrict(user, "view")
-            .select_for_update(of=("self",))
-            .filter(pk=bay.pk, device=enclosure, enabled=True)
-            .first()
-        )
-        if current is None or current.installed_device_id != occupant_id:
-            raise SelectionChanged
+        lock_bay(user, enclosure, bay, occupant_id)
 
         destination_id = data["destination"].pk
         source_id = data["source"].pk
@@ -52,6 +56,13 @@ def save_cable(user, enclosure, bay, occupant_id, source_device, data):
         if not Cable.objects.restrict(user, "add").filter(pk=cable.pk).exists():
             raise PermissionDenied
         return cable
+
+
+def read_selection(request, salt):
+    try:
+        return signing.loads(request.POST.get("selection", ""), salt=salt, max_age=3600)
+    except signing.BadSignature:
+        return None
 
 
 def selected_object(queryset, value):
@@ -86,10 +97,7 @@ def connect(request, device_id):
     form = None
     stale = False
     if request.method == "POST":
-        try:
-            selection = signing.loads(request.POST.get("selection", ""), salt=TOKEN_SALT, max_age=3600)
-        except signing.BadSignature:
-            selection = None
+        selection = read_selection(request, TOKEN_SALT)
         if selection_data is None or selection != selection_data:
             stale = True
         else:

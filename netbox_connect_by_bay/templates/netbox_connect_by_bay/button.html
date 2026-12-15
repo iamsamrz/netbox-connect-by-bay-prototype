@@ -1,3 +1,10 @@
+{% if can_connect %}
 <a class="btn btn-primary" href="{% url 'plugins:netbox_connect_by_bay:connect' device_id=object.pk %}">
   Connect by bay
 </a>
+{% endif %}
+{% if can_move %}
+<a class="btn btn-secondary" href="{% url 'plugins:netbox_connect_by_bay:move' device_id=object.pk %}">
+  Move bay cable
+</a>
+{% endif %}

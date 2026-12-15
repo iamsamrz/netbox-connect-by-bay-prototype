@@ -1,0 +1,49 @@
+{% extends 'base/layout.html' %}
+{% block title %}Move bay cable · {{ enclosure }}{% endblock %}
+{% block content %}
+<h1>Move bay cable</h1>
+<p><a href="{{ enclosure.get_absolute_url }}">{{ enclosure }}</a></p>
+<form method="get" class="mb-3">
+  <label for="bay" class="form-label">Bay</label>
+  <select id="bay" name="bay" class="form-select" required>
+    <option value="">Choose a bay</option>
+    {% for option in bays %}
+      <option value="{{ option.pk }}"{% if option.pk == bay.pk %} selected{% endif %}>{{ option.name }}</option>
+    {% endfor %}
+  </select>
+  <button type="submit" class="btn btn-secondary mt-2">Find bay cables</button>
+</form>
+{% if stale %}
+  <div class="alert alert-warning" role="alert">The bay occupant or cable changed, or the selection expired. Select the bay and cable again before saving.</div>
+{% endif %}
+{% if bay and not occupant %}
+  <p>No DUT is available in this bay.</p>
+{% elif occupant %}
+  <p>Installed DUT <strong>{{ occupant }}</strong></p>
+  {% if cables %}
+    <form method="get" class="mb-3">
+      <input type="hidden" name="bay" value="{{ bay.pk }}">
+      <label for="cable" class="form-label">Existing cable labeled {{ bay.name }}</label>
+      <select id="cable" name="cable" class="form-select" required>
+        <option value="">Choose a cable</option>
+        {% for option in cables %}
+          <option value="{{ option.pk }}"{% if option.pk == cable.pk %} selected{% endif %}>#{{ option.pk }} · {{ option.label }}</option>
+        {% endfor %}
+      </select>
+      <button type="submit" class="btn btn-secondary mt-2">Review cable ends</button>
+    </form>
+  {% else %}
+    <p>No editable cables match this bay label.</p>
+  {% endif %}
+  {% if form and not stale %}
+    <p>Cable <a href="{{ cable.get_absolute_url }}">#{{ cable.pk }} · {{ cable.label }}</a></p>
+    <form method="post">
+      {% csrf_token %}
+      {{ form.as_p }}
+      <button type="submit" class="btn btn-primary">Move cable</button>
+    </form>
+  {% elif cable and not stale %}
+    <p>Choose an existing interface-to-interface cable with one port at each end and neither end on the installed DUT.</p>
+  {% endif %}
+{% endif %}
+{% endblock %}
