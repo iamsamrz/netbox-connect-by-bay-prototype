@@ -3,6 +3,7 @@ from django.contrib.auth.decorators import login_required, permission_required
 from django.core import signing
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
+from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_http_methods
 
@@ -14,6 +15,7 @@ from .views import SelectionChanged, lock_bay, read_selection, selected_object
 
 
 MOVE_TOKEN_SALT = "netbox-connect-by-bay.move"
+PREVIEW_TOKEN_SALT = "netbox-connect-by-bay.move-preview"
 
 
 def matching_cables(user, bay):
@@ -79,6 +81,35 @@ def move_cable(user, enclosure, bay, occupant_id, cable_id, selection, data):
         return cable
 
 
+def preview_move(selection, endpoints, cleaned_data):
+    outgoing = cleaned_data["outgoing"]
+    destination = cleaned_data["destination"]
+    return {
+        "rows": [
+            {"end": end, "before": port, "after": destination if end == outgoing else port,
+             "changes": end == outgoing}
+            for end, port in endpoints.items()
+        ],
+        "confirmation": signing.dumps(
+            [selection, outgoing, destination.pk], salt=PREVIEW_TOKEN_SALT
+        ),
+    }
+
+
+def move_submission(request, selection):
+    if selection is None:
+        return None
+    if request.POST.get("action") == "preview":
+        return request.POST if read_selection(request, MOVE_TOKEN_SALT) == selection else None
+    if request.POST.get("action") == "save":
+        confirmation = read_selection(request, PREVIEW_TOKEN_SALT, field="confirmation")
+        if confirmation and confirmation[0] == selection:
+            _, outgoing, destination = confirmation
+            return {"selection": signing.dumps(selection, salt=MOVE_TOKEN_SALT),
+                    "outgoing": outgoing, "destination": destination}
+    return None
+
+
 @login_required
 @permission_required("dcim.change_cable", raise_exception=True)
 @require_http_methods(["GET", "POST"])
@@ -93,21 +124,31 @@ def move(request, device_id):
         occupant = devices.filter(pk=bay.installed_device_id).first()
 
     cables = matching_cables(user, bay) if bay else Cable.objects.none()
-    cable = selected_object(cables, request.GET.get("cable"))
+    try:
+        cable = selected_object(cables, request.GET.get("cable"))
+    except Http404:
+        if request.method != "POST":
+            raise
+        cable = None
     endpoints = visible_endpoints(user, cable) if cable else {}
     selection = None
     if occupant and endpoints and all(port.device_id != occupant.pk for port in endpoints.values()):
         selection = move_selection(user, enclosure, bay, occupant.pk, cable, endpoints)
 
     form = None
+    preview = None
     stale = False
     if request.method == "POST":
-        if selection is None or read_selection(request, MOVE_TOKEN_SALT) != selection:
+        submission = move_submission(request, selection)
+        if submission is None:
             stale = True
         else:
             destinations = available_interfaces(user).filter(device=occupant).order_by("name")
-            form = MoveCableForm(request.POST, endpoints=endpoints, destinations=destinations)
-            if form.is_valid():
+            form = MoveCableForm(submission, endpoints=endpoints, destinations=destinations)
+            valid = form.is_valid()
+            if valid and request.POST.get("action") == "preview":
+                preview = preview_move(selection, endpoints, form.cleaned_data)
+            elif valid:
                 try:
                     cable = move_cable(user, enclosure, bay, occupant.pk, cable.pk, selection, form.cleaned_data)
                 except SelectionChanged:
@@ -128,12 +169,19 @@ def move(request, device_id):
             initial={"selection": signing.dumps(selection, salt=MOVE_TOKEN_SALT)},
         )
 
+    cable_options = []
+    if occupant:
+        for option in cables:
+            ports = endpoints if cable and option.pk == cable.pk else visible_endpoints(user, option)
+            if ports and all(port.device_id != occupant.pk for port in ports.values()):
+                cable_options.append((option, tuple(ports.values())))
+
     return render(
         request,
         "netbox_connect_by_bay/move.html",
         {
             "enclosure": enclosure, "bays": bays, "bay": bay, "occupant": occupant,
-            "cables": cables, "cable": cable, "form": form, "stale": stale,
+            "cable_options": cable_options, "cable": cable, "form": form, "preview": preview, "stale": stale,
         },
         status=409 if stale else 200,
     )

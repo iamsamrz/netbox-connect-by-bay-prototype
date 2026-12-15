@@ -32,8 +32,8 @@ The action requires permission to add cables and view the relevant devices, devi
 ## Move a cable after a DUT swap
 
 1. Open the enclosure and select **Move bay cable**, then choose the bay containing the replacement DUT.
-2. Choose the existing cable labeled with that bay name, such as `Middle`, and click **Review cable ends**.
-3. Select the outgoing DUT's cable end and an available port on the replacement DUT. Review both endpoints before submitting. The other end stays connected, and the cable ID and label stay the same.
+2. Choose the existing cable labeled with that bay name, such as `Middle`. If multiple cables share the label, use the displayed IDs and endpoints to identify the correct one. Click **Review cable ends**.
+3. Select the outgoing DUT end and an available port on the replacement DUT, then click **Preview cable move**. Check the before-and-after endpoints, the end that stays connected, the cable ID, and the label. Click **Confirm cable move** to apply the preview.
 
 The move requires permission to view the cable and endpoints and change the cable. It supports cables with one interface at each end. If the replacement port is taken, the cable changes, or the bay occupant changes again, refresh the selection before saving.
 

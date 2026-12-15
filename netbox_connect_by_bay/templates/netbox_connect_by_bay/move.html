@@ -20,27 +20,50 @@
   <p>No DUT is available in this bay.</p>
 {% elif occupant %}
   <p>Installed DUT <strong>{{ occupant }}</strong></p>
-  {% if cables %}
+  {% if cable_options %}
     <form method="get" class="mb-3">
       <input type="hidden" name="bay" value="{{ bay.pk }}">
       <label for="cable" class="form-label">Existing cable labeled {{ bay.name }}</label>
       <select id="cable" name="cable" class="form-select" required>
         <option value="">Choose a cable</option>
-        {% for option in cables %}
-          <option value="{{ option.pk }}"{% if option.pk == cable.pk %} selected{% endif %}>#{{ option.pk }} · {{ option.label }}</option>
+        {% for option, ports in cable_options %}
+          <option value="{{ option.pk }}"{% if option.pk == cable.pk %} selected{% endif %}>#{{ option.pk }} · {{ option.label }} · {{ ports.0.device }} / {{ ports.0.name }} ↔ {{ ports.1.device }} / {{ ports.1.name }}</option>
         {% endfor %}
       </select>
       <button type="submit" class="btn btn-secondary mt-2">Review cable ends</button>
     </form>
   {% else %}
-    <p>No editable cables match this bay label.</p>
+    <p>No eligible, editable cables match this bay label.</p>
   {% endif %}
-  {% if form and not stale %}
+  {% if preview and not stale %}
+    <section aria-labelledby="move-preview-heading">
+      <h2 id="move-preview-heading">Move preview</h2>
+      <p>Cable <a href="{{ cable.get_absolute_url }}">#{{ cable.pk }} · {{ cable.label }}</a>. The cable ID and label will stay the same.</p>
+      <table class="table">
+        <thead><tr><th scope="col">Cable end</th><th scope="col">Before</th><th scope="col">After</th></tr></thead>
+        <tbody>
+          {% for row in preview.rows %}
+            <tr>
+              <th scope="row">{{ row.end }} · {% if row.changes %}Moves{% else %}Stays connected{% endif %}</th>
+              <td>{{ row.before.device }} / {{ row.before.name }}</td>
+              <td>{{ row.after.device }} / {{ row.after.name }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="confirmation" value="{{ preview.confirmation }}">
+        <button type="submit" name="action" value="save" class="btn btn-primary">Confirm cable move</button>
+        <a class="btn btn-secondary" href="?bay={{ bay.pk }}&amp;cable={{ cable.pk }}">Edit selection</a>
+      </form>
+    </section>
+  {% elif form and not stale %}
     <p>Cable <a href="{{ cable.get_absolute_url }}">#{{ cable.pk }} · {{ cable.label }}</a></p>
     <form method="post">
       {% csrf_token %}
       {{ form.as_p }}
-      <button type="submit" class="btn btn-primary">Move cable</button>
+      <button type="submit" name="action" value="preview" class="btn btn-primary">Preview cable move</button>
     </form>
   {% elif cable and not stale %}
     <p>Choose an existing interface-to-interface cable with one port at each end and neither end on the installed DUT.</p>

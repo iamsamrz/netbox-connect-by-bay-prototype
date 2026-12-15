@@ -230,11 +230,19 @@ class ConnectByBayTests(TestCase):
         self.assertEqual(list(form.fields["destination"].queryset), [self.replacement_port])
         return form.initial["selection"]
 
-    def post_move(self, cable, token, outgoing="B"):
-        return self.client.post(self.move_url(cable), {
-            "selection": token,
+    def open_move_preview(self, cable, outgoing="B"):
+        response = self.client.post(self.move_url(cable), {
+            "action": "preview",
+            "selection": self.get_move_token(cable),
             "outgoing": outgoing,
             "destination": self.replacement_port.pk,
+        })
+        self.assertContains(response, "Move preview")
+        return response
+
+    def confirm_move(self, cable, confirmation, **extra):
+        return self.client.post(self.move_url(cable), {
+            "action": "save", "confirmation": confirmation, **extra,
         })
 
     def assert_middle_cable_unchanged(self, cable):
@@ -246,7 +254,8 @@ class ConnectByBayTests(TestCase):
     def test_move_middle_keeps_cable_id_label_and_switch_port(self):
         cable = self.cable_for_swapped_middle()
         fixed_end_id = cable.terminations.get(cable_end="A").pk
-        response = self.post_move(cable, self.get_move_token(cable))
+        preview = self.open_move_preview(cable).context["preview"]
+        response = self.confirm_move(cable, preview["confirmation"])
         self.assertRedirects(response, cable.get_absolute_url(), fetch_redirect_response=False)
         current = Cable.objects.get()
         self.assertEqual(current.pk, cable.pk)
@@ -261,7 +270,8 @@ class ConnectByBayTests(TestCase):
 
     def test_move_can_replace_end_a_and_preserve_switch_on_end_b(self):
         cable = self.cable_for_swapped_middle(reversed_ends=True)
-        response = self.post_move(cable, self.get_move_token(cable), outgoing="A")
+        preview = self.open_move_preview(cable, outgoing="A").context["preview"]
+        response = self.confirm_move(cable, preview["confirmation"])
         self.assertEqual(response.status_code, 302)
         current = Cable.objects.get(pk=cable.pk)
         self.assertEqual(current.a_terminations, [self.replacement_port])
@@ -276,9 +286,9 @@ class ConnectByBayTests(TestCase):
 
     def test_move_rejects_replacement_port_occupied_after_opening_form(self):
         cable = self.cable_for_swapped_middle()
-        token = self.get_move_token(cable)
+        preview = self.open_move_preview(cable).context["preview"]
         existing = self.occupy_replacement_port()
-        response = self.post_move(cable, token)
+        response = self.confirm_move(cable, preview["confirmation"])
         self.assertContains(response, "Select an available port on the replacement DUT.")
         self.assert_middle_cable_unchanged(cable)
         self.replacement_port.refresh_from_db()
@@ -297,10 +307,10 @@ class ConnectByBayTests(TestCase):
 
     def test_move_rejects_a_second_dut_swap_after_opening_form(self):
         cable = self.cable_for_swapped_middle()
-        token = self.get_move_token(cable)
+        preview = self.open_move_preview(cable).context["preview"]
         self.middle.installed_device = self.next_replacement
         self.middle.save()
-        response = self.post_move(cable, token)
+        response = self.confirm_move(cable, preview["confirmation"])
         self.assertContains(response, "Select the bay and cable again", status_code=409)
         self.assert_middle_cable_unchanged(cable)
         self.next_replacement_port.refresh_from_db()
@@ -324,3 +334,72 @@ class ConnectByBayTests(TestCase):
         self.client.force_login(viewer)
         self.assertEqual(self.client.get(self.move_url(cable)).status_code, 403)
         self.assert_middle_cable_unchanged(cable)
+
+    def test_preview_distinguishes_same_label_cables_and_moves_only_the_selected_one(self):
+        first = self.cable_for_swapped_middle()
+        second = Cable(a_terminations=[self.other_source], b_terminations=[self.top_port], label="Middle")
+        second.full_clean()
+        second.save()
+
+        url = reverse("plugins:netbox_connect_by_bay:move", args=[self.enclosure.pk])
+        picker = self.client.get(url, {"bay": self.middle.pk})
+        self.assertContains(picker, f"#{first.pk} · Middle · Switch / switch-port ↔ Middle DUT / eth0")
+        self.assertContains(picker, f"#{second.pk} · Middle · Other switch / switch-port ↔ Top DUT / eth0")
+        response = self.open_move_preview(first)
+        self.assertContains(response, f"#{first.pk} · Middle")
+        preview = response.context["preview"]
+        self.assertEqual(
+            [(row["before"], row["after"], row["changes"]) for row in preview["rows"]],
+            [(self.source, self.source, False), (self.middle_port, self.replacement_port, True)],
+        )
+        self.assert_middle_cable_unchanged(first)
+        wrong_cable = self.confirm_move(second, preview["confirmation"])
+        self.assertContains(wrong_cable, "Select the bay and cable again", status_code=409)
+
+        confirmed = self.confirm_move(first, preview["confirmation"], outgoing="A", destination=self.top_port.pk)
+        self.assertEqual(confirmed.status_code, 302)
+        self.assertEqual(Cable.objects.get(pk=first.pk).b_terminations, [self.replacement_port])
+        unchanged = Cable.objects.get(pk=second.pk)
+        self.assertEqual(unchanged.a_terminations, [self.other_source])
+        self.assertEqual(unchanged.b_terminations, [self.top_port])
+
+    def test_confirm_blocks_when_selected_cable_changes_after_preview(self):
+        cable = self.cable_for_swapped_middle()
+        preview = self.open_move_preview(cable).context["preview"]
+        cable.description = "Edited while the preview was open"
+        cable.save()
+
+        response = self.confirm_move(cable, preview["confirmation"])
+        self.assertContains(response, "Select the bay and cable again", status_code=409)
+        self.assert_middle_cable_unchanged(cable)
+        self.assertEqual(Cable.objects.get(pk=cable.pk).description, cable.description)
+        self.replacement_port.refresh_from_db()
+        self.assertIsNone(self.replacement_port.cable_id)
+
+    def test_confirm_blocks_when_selected_cable_is_relabeled_after_preview(self):
+        cable = self.cable_for_swapped_middle()
+        preview = self.open_move_preview(cable).context["preview"]
+        cable.label = "Updated label"
+        cable.save()
+
+        response = self.confirm_move(cable, preview["confirmation"])
+        self.assertContains(response, "Select the bay and cable again", status_code=409)
+        current = Cable.objects.get(pk=cable.pk)
+        self.assertEqual(current.label, "Updated label")
+        self.assertEqual(current.b_terminations, [self.middle_port])
+
+    def test_move_rechecks_changed_cable_endpoint_inside_save_transaction(self):
+        cable = self.cable_for_swapped_middle()
+        endpoints = visible_endpoints(self.user, cable)
+        selection = move_selection(self.user, self.enclosure, self.middle, self.replacement.pk, cable, endpoints)
+        cable.a_terminations = [self.other_source]
+        cable.full_clean()
+        cable.save()
+
+        with self.assertRaises(SelectionChanged):
+            move_cable(self.user, self.enclosure, self.middle, self.replacement.pk, cable.pk, selection, {
+                "outgoing": "B", "destination": self.replacement_port,
+            })
+        current = Cable.objects.get(pk=cable.pk)
+        self.assertEqual(current.a_terminations, [self.other_source])
+        self.assertEqual(current.b_terminations, [self.middle_port])

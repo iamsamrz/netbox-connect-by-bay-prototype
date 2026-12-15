@@ -58,9 +58,9 @@ def save_cable(user, enclosure, bay, occupant_id, source_device, data):
         return cable
 
 
-def read_selection(request, salt):
+def read_selection(request, salt, field="selection"):
     try:
-        return signing.loads(request.POST.get("selection", ""), salt=salt, max_age=3600)
+        return signing.loads(request.POST.get(field, ""), salt=salt, max_age=3600)
     except signing.BadSignature:
         return None
 
