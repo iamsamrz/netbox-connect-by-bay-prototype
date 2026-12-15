@@ -20,9 +20,17 @@
   <p>No DUT is available in this bay.</p>
 {% elif occupant %}
   <p>Installed DUT <strong>{{ occupant }}</strong></p>
+  <form method="get" class="mb-3" role="search" aria-label="Find a bay cable">
+    <input type="hidden" name="bay" value="{{ bay.pk }}">
+    <label for="cable-search" class="form-label">Find a cable by ID, device, or port</label>
+    <input type="search" id="cable-search" name="q" value="{{ search }}" maxlength="160" class="form-control">
+    <button type="submit" class="btn btn-secondary mt-2">Search cables</button>
+    {% if search %}<a class="btn btn-link mt-2" href="?bay={{ bay.pk }}">Clear search</a>{% endif %}
+  </form>
   {% if cable_options %}
     <form method="get" class="mb-3">
       <input type="hidden" name="bay" value="{{ bay.pk }}">
+      {% if search %}<input type="hidden" name="q" value="{{ search }}">{% endif %}
       <label for="cable" class="form-label">Existing cable labeled {{ bay.name }}</label>
       <select id="cable" name="cable" class="form-select" required>
         <option value="">Choose a cable</option>
@@ -32,6 +40,8 @@
       </select>
       <button type="submit" class="btn btn-secondary mt-2">Review cable ends</button>
     </form>
+  {% elif search %}
+    <p>No eligible cables match “{{ search }}” in this bay.</p>
   {% else %}
     <p>No eligible, editable cables match this bay label.</p>
   {% endif %}
@@ -55,7 +65,7 @@
         {% csrf_token %}
         <input type="hidden" name="confirmation" value="{{ preview.confirmation }}">
         <button type="submit" name="action" value="save" class="btn btn-primary">Confirm cable move</button>
-        <a class="btn btn-secondary" href="?bay={{ bay.pk }}&amp;cable={{ cable.pk }}">Edit selection</a>
+        <a class="btn btn-secondary" href="?bay={{ bay.pk }}&amp;cable={{ cable.pk }}{% if search %}&amp;q={{ search|urlencode }}{% endif %}">Edit selection</a>
       </form>
     </section>
   {% elif form and not stale %}

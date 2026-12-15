@@ -403,3 +403,51 @@ class ConnectByBayTests(TestCase):
         current = Cable.objects.get(pk=cable.pk)
         self.assertEqual(current.a_terminations, [self.other_source])
         self.assertEqual(current.b_terminations, [self.middle_port])
+
+    def test_switch_port_search_finds_only_the_correct_middle_cable_and_moves_it(self):
+        self.source.name = "xe-0/0/12"
+        self.source.save()
+        self.other_source.name = "xe-0/0/13"
+        self.other_source.save()
+        first = self.cable_for_swapped_middle()
+        second = Cable(a_terminations=[self.other_source], b_terminations=[self.top_port], label="Middle")
+        second.full_clean()
+        second.save()
+        second_updated = second.last_updated
+
+        url = reverse("plugins:netbox_connect_by_bay:move", args=[self.enclosure.pk])
+        bay = {"bay": self.middle.pk}
+        for query, expected in (
+            ("  XE-0/0/12  ", [first.pk]),
+            ("Other switch XE-0/0/13", [second.pk]),
+            (f"#{first.pk}", [first.pk]),
+            ("eth0", [first.pk, second.pk]),
+            ("xe-0/0/99", []),
+        ):
+            with self.subTest(query=query):
+                picker = self.client.get(url, {**bay, "q": query})
+                self.assertEqual([option.pk for option, _ in picker.context["cable_options"]], expected)
+        self.assertContains(picker, "No eligible cables match")
+
+        review = self.client.get(url, {**bay, "cable": first.pk, "q": "xe-0/0/12"})
+        self.assertContains(review, f"#{first.pk} · Middle · Switch / xe-0/0/12")
+        self.assertNotContains(review, "Other switch / xe-0/0/13")
+        self.assertContains(review, 'name="q" value="xe-0/0/12"')
+        url = f"{self.move_url(first)}&q=xe-0/0/12"
+        preview = self.client.post(url, {
+            "action": "preview", "selection": review.context["form"].initial["selection"],
+            "outgoing": "B", "destination": self.replacement_port.pk,
+        })
+        self.assertContains(preview, "/ xe-0/0/12")
+        response = self.client.post(url, {
+            "action": "save", "confirmation": preview.context["preview"]["confirmation"],
+        })
+        self.assertEqual(response.status_code, 302)
+        moved = Cable.objects.get(pk=first.pk)
+        self.assertEqual(moved.a_terminations, [self.source])
+        self.assertEqual(moved.b_terminations, [self.replacement_port])
+        second.refresh_from_db()
+        self.assertEqual(second.last_updated, second_updated)
+        self.assertEqual(second.label, "Middle")
+        self.assertEqual(second.a_terminations, [self.other_source])
+        self.assertEqual(second.b_terminations, [self.top_port])
