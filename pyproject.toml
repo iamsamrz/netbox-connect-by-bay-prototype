@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "netbox-connect-by-bay"
+version = "0.1.0"
+description = "Select a cable endpoint by the device currently installed in a NetBox bay"
+readme = "README.md"
+requires-python = ">=3.12"
+
+[tool.setuptools.packages.find]
+include = ["netbox_connect_by_bay*"]
+
+[tool.setuptools.package-data]
+netbox_connect_by_bay = ["templates/netbox_connect_by_bay/*.html"]

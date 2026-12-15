@@ -1,18 +1,41 @@
 # Connect by bay for NetBox
 
-A runnable Python prototype for a bay-first cable endpoint picker, based on [NetBox discussion #24020](https://github.com/netbox-community/netbox/discussions/24020). It uses fictional devices and local state to demonstrate the selection and save checks. No NetBox instance or dependencies are needed.
+A NetBox 4.7 plugin that opens a cable form from an enclosure's device page. Pick a bay to see the available physical interfaces on its installed DUT. If the DUT is swapped while the form is open, NetBox rejects the stale submission and asks you to choose the bay again. The cable label defaults to the bay name.
+
+This addresses the bay-labeled wiring example in [NetBox discussion #24020](https://github.com/netbox-community/netbox/discussions/24020).
+
+## Install
+
+Install the package in the NetBox virtual environment and add it to that instance's plugin list.
 
 ```sh
-python3 connect_by_bay.py
-python3 -m unittest -v
+/opt/netbox/venv/bin/python -m pip install .
 ```
 
-Both the Top and Middle DUTs have a port named `eth0`. Selecting Middle returns only the Middle DUT's eligible ports. Bottom is empty and offers no ports. If a replacement DUT also has `eth0`, a selection made before the swap is rejected. Reselecting Middle lets the operator connect to the replacement with the same bay label.
+```python
+# netbox/netbox/configuration.py
+PLUGINS = ["netbox_connect_by_bay"]  # Append to any existing plugins.
+```
 
-## Mapping to a NetBox plugin
+Restart NetBox after changing the configuration. The plugin uses NetBox's existing models and has no migrations.
 
-Use a dedicated plugin view linked from the enclosure's device page. Resolve the bay by its database ID within that enclosure, look up its current `DeviceBay.installed_device`, and list permitted, physically cableable interfaces for that device. Pass the bay, expected occupant ID, and selected interface ID back on save.
+## Connect an interface
 
-In a real implementation, enforce NetBox permissions, lock and re-read the bay and endpoint in a database transaction, verify the interface still belongs to the chosen occupant, then validate and save the cable using NetBox's cable model. Keep the bay label on the cable. The Python prototype simulates that flow in memory. It does not install into NetBox or write cable records.
+1. Open an enclosure's device page and select **Connect by bay**. Choose the bay and click **Show DUT ports**.
+2. Enter the source interface's ID from its NetBox URL, select a free DUT port, and check the cable label.
+3. Click **Create cable**. If the occupant changed, select the bay again to get a fresh list.
 
-[NetBox plugin views](https://netbox.readthedocs.io/en/stable/plugins/development/views/) · [Stock cable form](https://github.com/netbox-community/netbox/blob/main/netbox/dcim/forms/connections.py)
+The action requires permission to add cables and view the relevant devices, device bays, and interfaces. It creates new interface-to-interface cables. The stock editor remains available for other endpoint types and for editing existing cables.
+
+## Test
+
+The integration suite exercises the rendered NetBox form and saves real cable records in Django's test database. It covers duplicate interface names across different DUTs, empty bays, swapped DUTs, invalid endpoint selection, the successful save, and the add-cable permission gate.
+
+From a configured NetBox 4.7 checkout with PostgreSQL and Redis available, run:
+
+```sh
+PYTHONPATH=/path/to/this/repo /opt/netbox/venv/bin/python \
+  /opt/netbox/netbox/manage.py test integration.test_views --noinput
+```
+
+The original dependency-free exercise remains available with `python3 connect_by_bay.py` and `python3 -m unittest test_connect_by_bay`.

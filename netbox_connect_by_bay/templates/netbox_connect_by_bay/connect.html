@@ -1,0 +1,28 @@
+{% extends 'base/layout.html' %}
+{% block title %}Connect by bay · {{ enclosure }}{% endblock %}
+{% block content %}
+<h1>Connect by bay</h1>
+<p><a href="{{ enclosure.get_absolute_url }}">{{ enclosure }}</a></p>
+<form method="get" class="mb-3">
+  <label for="bay" class="form-label">Bay</label>
+  <select id="bay" name="bay" class="form-select" required>
+    <option value="">Choose a bay</option>
+    {% for option in bays %}
+      <option value="{{ option.pk }}"{% if option.pk == bay.pk %} selected{% endif %}>{{ option.name }}</option>
+    {% endfor %}
+  </select>
+  <button type="submit" class="btn btn-secondary mt-2">Show DUT ports</button>
+</form>
+{% if stale %}
+  <div class="alert alert-warning" role="alert">The bay selection changed or expired. Select the bay again before saving.</div>
+{% elif bay and not occupant %}
+  <p>No DUT ports are available for this bay.</p>
+{% elif form %}
+  <p>Installed DUT <strong>{{ occupant }}</strong></p>
+  <form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button type="submit" class="btn btn-primary">Create cable</button>
+  </form>
+{% endif %}
+{% endblock %}
