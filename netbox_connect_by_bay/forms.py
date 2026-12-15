@@ -25,11 +25,11 @@ class InterfaceChoiceField(forms.ModelChoiceField):
 
 class CableForm(forms.Form):
     selection = forms.CharField(widget=forms.HiddenInput)
-    source = forms.IntegerField(
-        min_value=1,
-        label="Source interface ID",
-        help_text="Open the switch interface in NetBox and use the number in its URL.",
-        widget=forms.NumberInput(attrs={"class": "form-control"}),
+    source = InterfaceChoiceField(
+        queryset=Interface.objects.none(),
+        label="Source port",
+        error_messages={"invalid_choice": "Select an available port on the selected source device."},
+        widget=forms.Select(attrs={"class": "form-select"}),
     )
     destination = InterfaceChoiceField(
         queryset=Interface.objects.none(),
@@ -38,6 +38,7 @@ class CableForm(forms.Form):
     )
     label = forms.CharField(max_length=100, widget=forms.TextInput(attrs={"class": "form-control"}))
 
-    def __init__(self, *args, destinations, **kwargs):
+    def __init__(self, *args, sources, destinations, **kwargs):
         super().__init__(*args, **kwargs)
+        self.fields["source"].queryset = sources
         self.fields["destination"].queryset = destinations

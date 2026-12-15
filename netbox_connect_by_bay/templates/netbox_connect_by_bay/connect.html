@@ -11,10 +11,17 @@
       <option value="{{ option.pk }}"{% if option.pk == bay.pk %} selected{% endif %}>{{ option.name }}</option>
     {% endfor %}
   </select>
-  <button type="submit" class="btn btn-secondary mt-2">Show DUT ports</button>
+  <label for="source_device" class="form-label mt-2">Source device</label>
+  <select id="source_device" name="source_device" class="form-select" required>
+    <option value="">Choose a source device</option>
+    {% for device in source_devices %}
+      <option value="{{ device.pk }}"{% if device.pk == source_device.pk %} selected{% endif %}>{{ device }} ({{ device.site }})</option>
+    {% endfor %}
+  </select>
+  <button type="submit" class="btn btn-secondary mt-2">Show available ports</button>
 </form>
 {% if stale %}
-  <div class="alert alert-warning" role="alert">The bay selection changed or expired. Select the bay again before saving.</div>
+  <div class="alert alert-warning" role="alert">The bay or source selection changed or expired. Select the bay again and confirm the source device before saving.</div>
 {% elif bay and not occupant %}
   <p>No DUT ports are available for this bay.</p>
 {% elif form %}

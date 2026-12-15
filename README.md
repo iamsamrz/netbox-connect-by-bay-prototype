@@ -23,15 +23,15 @@ Restart NetBox after changing the configuration. The plugin uses NetBox's existi
 
 ## Connect an interface
 
-1. Open an enclosure's device page and select **Connect by bay**. Choose the bay and click **Show DUT ports**.
-2. Enter the source interface's ID from its NetBox URL, select a free DUT port, and check the cable label.
-3. Click **Create cable**. If the occupant changed, select the bay again to get a fresh list.
+1. Open an enclosure's device page and select **Connect by bay**. Choose the bay and the source device, then click **Show available ports**.
+2. Select a free source port and a free DUT port, then check the cable label. Each picker shows only eligible ports on its selected device.
+3. Click **Create cable**. If the DUT changed or a port became unavailable, refresh the selection and choose an available port.
 
 The action requires permission to add cables and view the relevant devices, device bays, and interfaces. It creates new interface-to-interface cables. The stock editor remains available for other endpoint types and for editing existing cables.
 
 ## Test
 
-The integration suite exercises the rendered NetBox form and saves real cable records in Django's test database. It covers duplicate interface names across different DUTs, empty bays, swapped DUTs, invalid endpoint selection, the successful save, and the add-cable permission gate.
+The integration suite exercises the rendered NetBox form and saves real cable records in Django's test database. It covers duplicate interface names across different DUTs, empty bays, swapped DUTs, source-port filtering and occupation, invalid endpoint selection, the successful save, and the add-cable permission gate.
 
 From a configured NetBox 4.7 checkout with PostgreSQL and Redis available, run:
 
