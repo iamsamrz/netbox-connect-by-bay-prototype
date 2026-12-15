@@ -8,6 +8,7 @@ from dcim.choices import InterfaceTypeChoices, SubdeviceRoleChoices
 from dcim.models import Cable, Device, DeviceBay, DeviceRole, DeviceType, Interface, Manufacturer, Site
 from users.models import ObjectPermission
 
+from netbox_connect_by_bay.moves import move_cable, move_selection, visible_endpoints
 from netbox_connect_by_bay.views import SelectionChanged, save_cable
 
 
@@ -37,6 +38,7 @@ class ConnectByBayTests(TestCase):
         cls.top_dut = add_device("Top DUT", dut_type)
         cls.middle_dut = add_device("Middle DUT", dut_type)
         cls.replacement = add_device("Replacement DUT", dut_type)
+        cls.next_replacement = add_device("Second replacement DUT", dut_type)
         cls.switch = add_device("Switch", enclosure_type)
         cls.other_switch = add_device("Other switch", enclosure_type)
         DeviceBay.objects.create(device=cls.enclosure, name="Top", installed_device=cls.top_dut)
@@ -45,6 +47,7 @@ class ConnectByBayTests(TestCase):
         cls.top_port = add_port(cls.top_dut, "eth0")
         cls.middle_port = add_port(cls.middle_dut, "eth0")
         cls.replacement_port = add_port(cls.replacement, "eth0")
+        cls.next_replacement_port = add_port(cls.next_replacement, "eth0")
         cls.source = add_port(cls.switch, "switch-port")
         cls.other_source = add_port(cls.other_switch, "switch-port")
         Interface.objects.create(
@@ -78,6 +81,7 @@ class ConnectByBayTests(TestCase):
         response = self.client.get(self.enclosure.get_absolute_url())
         self.assertContains(response, self.url)
         self.assertContains(response, "Connect by bay")
+        self.assertContains(response, reverse("plugins:netbox_connect_by_bay:move", args=[self.enclosure.pk]))
 
     def test_middle_offers_only_its_duts_eligible_interfaces(self):
         response = self.open_middle()
@@ -203,3 +207,120 @@ class ConnectByBayTests(TestCase):
                 "label": "Middle",
             })
         self.assertEqual(Cable.objects.get().pk, existing.pk)
+
+    def cable_for_swapped_middle(self, reversed_ends=False):
+        end_a, end_b = (self.middle_port, self.source) if reversed_ends else (self.source, self.middle_port)
+        cable = Cable(a_terminations=[end_a], b_terminations=[end_b], label="Middle")
+        cable.full_clean()
+        cable.save()
+        self.middle.installed_device = self.replacement
+        self.middle.save()
+        return cable
+
+    def move_url(self, cable):
+        url = reverse("plugins:netbox_connect_by_bay:move", args=[self.enclosure.pk])
+        return f"{url}?bay={self.middle.pk}&cable={cable.pk}"
+
+    def get_move_token(self, cable):
+        response = self.client.get(self.move_url(cable))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Middle DUT / eth0")
+        self.assertContains(response, "Switch / switch-port")
+        form = response.context["form"]
+        self.assertEqual(list(form.fields["destination"].queryset), [self.replacement_port])
+        return form.initial["selection"]
+
+    def post_move(self, cable, token, outgoing="B"):
+        return self.client.post(self.move_url(cable), {
+            "selection": token,
+            "outgoing": outgoing,
+            "destination": self.replacement_port.pk,
+        })
+
+    def assert_middle_cable_unchanged(self, cable):
+        current = Cable.objects.get(pk=cable.pk)
+        self.assertEqual(current.label, "Middle")
+        self.assertEqual(current.a_terminations, [self.source])
+        self.assertEqual(current.b_terminations, [self.middle_port])
+
+    def test_move_middle_keeps_cable_id_label_and_switch_port(self):
+        cable = self.cable_for_swapped_middle()
+        fixed_end_id = cable.terminations.get(cable_end="A").pk
+        response = self.post_move(cable, self.get_move_token(cable))
+        self.assertRedirects(response, cable.get_absolute_url(), fetch_redirect_response=False)
+        current = Cable.objects.get()
+        self.assertEqual(current.pk, cable.pk)
+        self.assertEqual(current.label, "Middle")
+        self.assertEqual(current.a_terminations, [self.source])
+        self.assertEqual(current.terminations.get(cable_end="A").pk, fixed_end_id)
+        self.assertEqual(current.b_terminations, [self.replacement_port])
+        self.middle_port.refresh_from_db()
+        self.assertIsNone(self.middle_port.cable_id)
+        self.replacement_port.refresh_from_db()
+        self.assertEqual(self.replacement_port.cable_id, cable.pk)
+
+    def test_move_can_replace_end_a_and_preserve_switch_on_end_b(self):
+        cable = self.cable_for_swapped_middle(reversed_ends=True)
+        response = self.post_move(cable, self.get_move_token(cable), outgoing="A")
+        self.assertEqual(response.status_code, 302)
+        current = Cable.objects.get(pk=cable.pk)
+        self.assertEqual(current.a_terminations, [self.replacement_port])
+        self.assertEqual(current.b_terminations, [self.source])
+        self.assertEqual(current.label, "Middle")
+
+    def occupy_replacement_port(self):
+        existing = Cable(a_terminations=[self.other_source], b_terminations=[self.replacement_port], label="Other")
+        existing.full_clean()
+        existing.save()
+        return existing
+
+    def test_move_rejects_replacement_port_occupied_after_opening_form(self):
+        cable = self.cable_for_swapped_middle()
+        token = self.get_move_token(cable)
+        existing = self.occupy_replacement_port()
+        response = self.post_move(cable, token)
+        self.assertContains(response, "Select an available port on the replacement DUT.")
+        self.assert_middle_cable_unchanged(cable)
+        self.replacement_port.refresh_from_db()
+        self.assertEqual(self.replacement_port.cable_id, existing.pk)
+
+    def test_move_rejects_occupied_replacement_inside_save_transaction(self):
+        cable = self.cable_for_swapped_middle()
+        endpoints = visible_endpoints(self.user, cable)
+        selection = move_selection(self.user, self.enclosure, self.middle, self.replacement.pk, cable, endpoints)
+        self.occupy_replacement_port()
+        with self.assertRaisesMessage(ValidationError, "The replacement port is unavailable."):
+            move_cable(self.user, self.enclosure, self.middle, self.replacement.pk, cable.pk, selection, {
+                "outgoing": "B", "destination": self.replacement_port,
+            })
+        self.assert_middle_cable_unchanged(cable)
+
+    def test_move_rejects_a_second_dut_swap_after_opening_form(self):
+        cable = self.cable_for_swapped_middle()
+        token = self.get_move_token(cable)
+        self.middle.installed_device = self.next_replacement
+        self.middle.save()
+        response = self.post_move(cable, token)
+        self.assertContains(response, "Select the bay and cable again", status_code=409)
+        self.assert_middle_cable_unchanged(cable)
+        self.next_replacement_port.refresh_from_db()
+        self.assertIsNone(self.next_replacement_port.cable_id)
+
+    def test_move_rejects_dut_swap_inside_save_transaction(self):
+        cable = self.cable_for_swapped_middle()
+        endpoints = visible_endpoints(self.user, cable)
+        selection = move_selection(self.user, self.enclosure, self.middle, self.replacement.pk, cable, endpoints)
+        self.middle.installed_device = self.next_replacement
+        self.middle.save()
+        with self.assertRaises(SelectionChanged):
+            move_cable(self.user, self.enclosure, self.middle, self.replacement.pk, cable.pk, selection, {
+                "outgoing": "B", "destination": self.replacement_port,
+            })
+        self.assert_middle_cable_unchanged(cable)
+
+    def test_move_requires_permission_to_change_cables(self):
+        cable = self.cable_for_swapped_middle()
+        viewer = get_user_model().objects.create_user("move-viewer", password=None)
+        self.client.force_login(viewer)
+        self.assertEqual(self.client.get(self.move_url(cable)).status_code, 403)
+        self.assert_middle_cable_unchanged(cable)
