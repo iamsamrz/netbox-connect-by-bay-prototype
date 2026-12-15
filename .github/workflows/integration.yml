@@ -1,0 +1,95 @@
+name: NetBox integration tests
+
+
+on: [push, pull_request]
+
+
+permissions:
+  contents: read
+
+
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: netbox
+          POSTGRES_USER: netbox
+          POSTGRES_PASSWORD: netbox-ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U netbox -d netbox"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:8
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Check out the plugin
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check out NetBox 4.7.7
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: netbox-community/netbox
+          ref: 7bc9aa6a9edf6f4f1ef0fa8fc226babfb3c5bb8e # v4.7.7
+          path: .netbox
+          persist-credentials: false
+      - name: Set up Python 3.12
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install NetBox and the built plugin wheel
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpq-dev
+          python -m pip install -r .netbox/requirements.txt
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheels" .
+          python -m pip install "$RUNNER_TEMP"/wheels/netbox_connect_by_bay-*.whl
+      - name: Configure the test instance
+        run: |
+          mkdir -p .netbox/netbox/project-static/docs
+          cat > .netbox/netbox/netbox/configuration.py <<'PY'
+          import os
+          from secrets import token_urlsafe
+
+
+          ALLOWED_HOSTS = ["testserver"]
+          DATABASES = {"default": {
+              "ENGINE": "django.db.backends.postgresql",
+              "HOST": "127.0.0.1",
+              "PORT": os.environ["POSTGRES_PORT"],
+              "NAME": "netbox",
+              "USER": "netbox",
+              "PASSWORD": "netbox-ci",
+          }}
+          REDIS = {
+              name: {"HOST": "127.0.0.1", "PORT": int(os.environ["REDIS_PORT"]), "DATABASE": database}
+              for name, database in (("tasks", 0), ("caching", 1))
+          }
+          SECRET_KEY = token_urlsafe(64)
+          API_TOKEN_PEPPERS = {1: token_urlsafe(64)}
+          PLUGINS = ["netbox_connect_by_bay"]
+          PY
+      - name: Run NetBox integration tests against the installed wheel
+        env:
+          POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
+          REDIS_PORT: ${{ job.services.redis.ports[6379] }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/plugin-tests/integration"
+          cp integration/test_views.py "$RUNNER_TEMP/plugin-tests/integration/"
+          cd "$RUNNER_TEMP/plugin-tests"
+          PYTHONPATH="$PWD" python "$GITHUB_WORKSPACE/.netbox/netbox/manage.py" \
+            test integration.test_views --noinput --verbosity 2
