@@ -1,5 +1,6 @@
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
+from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.urls import reverse
 
@@ -37,6 +38,7 @@ class ConnectByBayTests(TestCase):
         cls.middle_dut = add_device("Middle DUT", dut_type)
         cls.replacement = add_device("Replacement DUT", dut_type)
         cls.switch = add_device("Switch", enclosure_type)
+        cls.other_switch = add_device("Other switch", enclosure_type)
         DeviceBay.objects.create(device=cls.enclosure, name="Top", installed_device=cls.top_dut)
         cls.middle = DeviceBay.objects.create(device=cls.enclosure, name="Middle", installed_device=cls.middle_dut)
         cls.bottom = DeviceBay.objects.create(device=cls.enclosure, name="Bottom")
@@ -44,6 +46,14 @@ class ConnectByBayTests(TestCase):
         cls.middle_port = add_port(cls.middle_dut, "eth0")
         cls.replacement_port = add_port(cls.replacement, "eth0")
         cls.source = add_port(cls.switch, "switch-port")
+        cls.other_source = add_port(cls.other_switch, "switch-port")
+        Interface.objects.create(
+            device=cls.switch, name="switch-loopback", type=InterfaceTypeChoices.TYPE_VIRTUAL,
+        )
+        Interface.objects.create(
+            device=cls.switch, name="switch-reserved",
+            type=InterfaceTypeChoices.TYPE_1GE_FIXED, mark_connected=True,
+        )
         Interface.objects.create(
             device=cls.middle_dut, name="loopback", type=InterfaceTypeChoices.TYPE_VIRTUAL,
         )
@@ -53,12 +63,13 @@ class ConnectByBayTests(TestCase):
         self.url = reverse("plugins:netbox_connect_by_bay:connect", args=[self.enclosure.pk])
 
     def open_middle(self):
-        return self.client.get(self.url, {"bay": self.middle.pk})
+        return self.client.get(self.url, {"bay": self.middle.pk, "source_device": self.switch.pk})
 
-    def post_cable(self, selection, destination=None):
-        return self.client.post(f"{self.url}?bay={self.middle.pk}", {
+    def post_cable(self, selection, destination=None, source=None):
+        url = f"{self.url}?bay={self.middle.pk}&source_device={self.switch.pk}"
+        return self.client.post(url, {
             "selection": selection,
-            "source": self.source.pk,
+            "source": self.source.pk if source is None else source,
             "destination": destination or self.middle_port.pk,
             "label": "Middle",
         })
@@ -126,8 +137,8 @@ class ConnectByBayTests(TestCase):
 
         self.assertIn(self.middle_port, list(selected.fields["destination"].queryset))
         with self.assertRaises(SelectionChanged):
-            save_cable(self.user, self.enclosure, self.middle, original_occupant, {
-                "source": self.source.pk,
+            save_cable(self.user, self.enclosure, self.middle, original_occupant, self.switch, {
+                "source": self.source,
                 "destination": self.middle_port,
                 "label": "Middle",
             })
@@ -150,3 +161,45 @@ class ConnectByBayTests(TestCase):
         token = self.open_middle().context["form"].initial["selection"]
         self.assertEqual(self.post_cable(token).status_code, 403)
         self.assertFalse(Cable.objects.exists())
+
+    def occupy_source_port(self):
+        cable = Cable(a_terminations=[self.source], b_terminations=[self.other_source], label="Existing")
+        cable.full_clean()
+        cable.save()
+        return cable
+
+    def test_source_picker_lists_only_selected_devices_eligible_ports(self):
+        response = self.open_middle()
+        form = response.context["form"]
+        self.assertEqual(list(form.fields["source"].queryset), [self.source])
+        self.assertContains(response, f'<option value="{self.source.pk}">switch-port</option>', html=True)
+        self.assertNotContains(response, f'<option value="{self.other_source.pk}">switch-port</option>', html=True)
+        self.assertNotContains(response, "switch-loopback")
+        self.assertNotContains(response, "switch-reserved")
+
+        response = self.client.get(self.url, {"bay": self.middle.pk, "source_device": self.other_switch.pk})
+        self.assertEqual(list(response.context["form"].fields["source"].queryset), [self.other_source])
+
+    def test_source_port_from_another_device_is_rejected(self):
+        token = self.open_middle().context["form"].initial["selection"]
+        response = self.post_cable(token, source=self.other_source.pk)
+        self.assertContains(response, "Select an available port on the selected source device.")
+        self.assertFalse(Cable.objects.exists())
+
+    def test_source_port_occupied_after_picker_load_blocks_save(self):
+        token = self.open_middle().context["form"].initial["selection"]
+        existing = self.occupy_source_port()
+        response = self.post_cable(token)
+        self.assertContains(response, "Select an available port on the selected source device.")
+        self.assertFalse(response.context["form"].fields["source"].queryset.exists())
+        self.assertEqual(Cable.objects.get().pk, existing.pk)
+
+    def test_source_port_occupied_after_form_validation_blocks_transaction(self):
+        existing = self.occupy_source_port()
+        with self.assertRaisesMessage(ValidationError, "The source port is unavailable."):
+            save_cable(self.user, self.enclosure, self.middle, self.middle_dut.pk, self.switch, {
+                "source": self.source,
+                "destination": self.middle_port,
+                "label": "Middle",
+            })
+        self.assertEqual(Cable.objects.get().pk, existing.pk)
