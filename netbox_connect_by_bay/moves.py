@@ -43,6 +43,14 @@ def visible_endpoints(user, cable):
     return endpoints
 
 
+def cable_matches_search(cable, ports, search):
+    cable_id = search.removeprefix("#")
+    if cable_id.isdecimal():
+        return cable_id == str(cable.pk)
+    endpoint_text = " ".join(f"{port.device} {port.name}" for port in ports.values()).casefold()
+    return all(term in endpoint_text for term in search.casefold().split())
+
+
 def move_selection(user, enclosure, bay, occupant_id, cable, endpoints):
     return [
         user.pk, enclosure.pk, bay.pk, occupant_id, cable.pk, cable.last_updated.isoformat(),
@@ -119,6 +127,7 @@ def move(request, device_id):
     enclosure = get_object_or_404(devices, pk=device_id)
     bays = DeviceBay.objects.restrict(user, "view").filter(device=enclosure, enabled=True).order_by("name")
     bay = selected_object(bays, request.GET.get("bay"))
+    search = request.GET.get("q", "").strip()[:160]
     occupant = None
     if bay and bay.installed_device_id:
         occupant = devices.filter(pk=bay.installed_device_id).first()
@@ -173,7 +182,10 @@ def move(request, device_id):
     if occupant:
         for option in cables:
             ports = endpoints if cable and option.pk == cable.pk else visible_endpoints(user, option)
-            if ports and all(port.device_id != occupant.pk for port in ports.values()):
+            if (
+                ports and all(port.device_id != occupant.pk for port in ports.values())
+                and cable_matches_search(option, ports, search)
+            ):
                 cable_options.append((option, tuple(ports.values())))
 
     return render(
@@ -181,7 +193,8 @@ def move(request, device_id):
         "netbox_connect_by_bay/move.html",
         {
             "enclosure": enclosure, "bays": bays, "bay": bay, "occupant": occupant,
-            "cable_options": cable_options, "cable": cable, "form": form, "preview": preview, "stale": stale,
+            "cable_options": cable_options, "cable": cable, "search": search,
+            "form": form, "preview": preview, "stale": stale,
         },
         status=409 if stale else 200,
     )
