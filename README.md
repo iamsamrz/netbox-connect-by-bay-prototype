@@ -1,5 +1,7 @@
 # Connect by bay for NetBox
 
+[![NetBox integration tests](https://github.com/iamsamrz/netbox-connect-by-bay-prototype/actions/workflows/integration.yml/badge.svg?branch=main&event=push)](https://github.com/iamsamrz/netbox-connect-by-bay-prototype/actions/workflows/integration.yml)
+
 A NetBox 4.7 plugin that opens a cable form from an enclosure's device page. Pick a bay to see the available physical interfaces on its installed DUT. If the DUT is swapped while the form is open, NetBox rejects the stale submission and asks you to choose the bay again. The cable label defaults to the bay name.
 
 This addresses the bay-labeled wiring example in [NetBox discussion #24020](https://github.com/netbox-community/netbox/discussions/24020).
